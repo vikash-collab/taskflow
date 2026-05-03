@@ -1,10 +1,12 @@
 ### Multi-stage Dockerfile to build frontend and run backend serving static files
 
-FROM node:18-alpine AS build
+FROM node:18-bullseye-slim AS build
 WORKDIR /app
 
 # Install global deps
-RUN apk add --no-cache python3 make g++
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 make g++ build-essential ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
 # Copy project files
 COPY package.json package-lock.json* ./
@@ -21,16 +23,19 @@ RUN npm run build --silent
 WORKDIR /app
 RUN node scripts/copy-dist.js
 
-FROM node:18-alpine AS run
+FROM node:18-bullseye-slim AS run
 WORKDIR /app
 
 # Copy backend from build stage
 COPY --from=build /app/backend ./backend
 
 WORKDIR /app/backend
-RUN npm ci --production --silent
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssl libssl-dev ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && npm ci --production --silent
 
 ENV NODE_ENV=production
-EXPOSE 5000
+EXPOSE 8080
 
 CMD ["node", "src/index.js"]

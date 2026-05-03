@@ -163,14 +163,38 @@ router.put(
       const existingTask = await prisma.task.findUnique({ where: { id: req.params.id } });
       if (!existingTask) return res.status(404).json({ error: "Task not found" });
 
-      const { isMember, memberRole } = await isProjectMember(
-        existingTask.projectId,
-        req.user.id,
-        req.user.role
-      );
-      if (!isMember) return res.status(403).json({ error: "Access denied" });
+        const { isMember, memberRole } = await isProjectMember(
+          existingTask.projectId,
+          req.user.id,
+          req.user.role
+        );
+        if (!isMember) return res.status(403).json({ error: "Access denied" });
 
       const { title, description, status, priority, dueDate, assigneeId } = req.body;
+
+      // If assigneeId is being changed, only allow task creator, project admin, or global admin
+      const newAssigneeId = req.body.assigneeId;
+      if (newAssigneeId !== undefined && newAssigneeId !== existingTask.assigneeId) {
+        const canAssign =
+          req.user.id === existingTask.creatorId ||
+          memberRole === "ADMIN" ||
+          req.user.role === "ADMIN";
+        if (!canAssign) {
+          return res.status(403).json({ error: "Only task creator or project admin can assign tasks" });
+        }
+
+        // ensure assignee is a member of the project (or null)
+        if (newAssigneeId) {
+          const assigneeMember = await prisma.projectMember.findUnique({
+            where: { projectId_userId: { projectId: existingTask.projectId, userId: newAssigneeId } },
+          });
+          const project = await prisma.project.findUnique({ where: { id: existingTask.projectId } });
+          const isAssigneeOwner = project?.ownerId === newAssigneeId;
+          if (!assigneeMember && !isAssigneeOwner) {
+            return res.status(400).json({ error: "Assignee must be a member of the project" });
+          }
+        }
+      }
 
       const task = await prisma.task.update({
         where: { id: req.params.id },
@@ -196,6 +220,58 @@ router.put(
     }
   }
 );
+
+// GET /api/my-tasks — tasks assigned to or created by the current user (Kanban-friendly)
+router.get("/my-tasks", authenticate, async (req, res) => {
+  try {
+    const { status, projectId, priority } = req.query;
+    const where = {
+      OR: [{ assigneeId: req.user.id }, { creatorId: req.user.id }],
+    };
+    if (projectId) where.projectId = projectId;
+    if (status) where.status = status;
+    if (priority) where.priority = priority;
+
+    const tasks = await prisma.task.findMany({
+      where,
+      include: {
+        project: { select: { id: true, name: true } },
+        assignee: { select: { id: true, name: true, email: true } },
+        creator: { select: { id: true, name: true, email: true } },
+      },
+      orderBy: [{ priority: "desc" }, { createdAt: "desc" }],
+    });
+    res.json({ tasks });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to fetch my tasks" });
+  }
+});
+
+// GET /api/projects/:id/kanban — tasks grouped by status for a project
+router.get("/project/:projectId/kanban", authenticate, async (req, res) => {
+  try {
+    const { projectId } = req.params;
+    const { isMember } = await isProjectMember(projectId, req.user.id, req.user.role);
+    if (!isMember && req.user.role !== "ADMIN") return res.status(403).json({ error: "Access denied" });
+
+    const tasks = await prisma.task.findMany({
+      where: { projectId },
+      include: { assignee: { select: { id: true, name: true } }, creator: { select: { id: true, name: true } } },
+      orderBy: [{ priority: "desc" }, { createdAt: "desc" }],
+    });
+
+    const grouped = tasks.reduce((acc, t) => {
+      (acc[t.status] = acc[t.status] || []).push(t);
+      return acc;
+    }, {});
+
+    res.json({ kanban: grouped });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to fetch kanban data" });
+  }
+});
 
 // DELETE /api/tasks/:id
 router.delete("/:id", authenticate, async (req, res) => {

@@ -9,6 +9,10 @@ const prisma = new PrismaClient();
 router.get("/", authenticate, async (req, res) => {
   try {
     const { search } = req.query;
+    // If no search provided, restrict listing to global admins
+    if (!search && req.user.role !== "ADMIN") {
+      return res.status(403).json({ error: "Admin access required to list all users" });
+    }
     const where = search
       ? {
           OR: [
